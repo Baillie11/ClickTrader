@@ -1,10 +1,31 @@
-flask==2.0.1
-flask-sqlalchemy==2.5.1
-werkzeug==2.0.1
-yfinance==0.1.70
-ib_insync==0.9.70
-python-dotenv==1.0.1
-pytz==2023.3
+# Core Flask
+flask>=3.0.0
+flask-sqlalchemy==3.0.5
+flask-wtf>=1.2.0
+flask-migrate==4.0.5
+werkzeug>=3.0.0
+wtforms==3.1.1
+email-validator==2.1.0
+
+# Real-time updates
+flask-socketio>=5.3.0
+python-socketio>=5.9.0
+eventlet>=0.33.0
+
+# Background scheduler
+APScheduler>=3.10.0
+
+# Brokers
+ib-insync==0.9.86
 alpaca-trade-api==3.2.0
-websockets==10.4
+
+# Market data
+yfinance==0.2.28
+pandas>=2.0.0
+requests>=2.31.0
+
+# Utilities
+python-dotenv==1.0.1
+pytz==2024.1
+tzdata>=2023.3
 

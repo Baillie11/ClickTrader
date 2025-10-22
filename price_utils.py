@@ -17,13 +17,13 @@ logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.FileHandler(os.getenv('LOG_FILE', 'click_trader_log.txt')),
+        logging.FileHandler(os.getenv('LOG_FILE', 'logs/click_trader_log.txt')),
         logging.StreamHandler()
     ]
 )
 logger = logging.getLogger(__name__)
 
-def get_stock_price(symbol: str, max_retries: int = 3) -> float:
+def get_stock_price(symbol: str, max_retries: int = 3, use_last_closed: bool = False) -> float:
     """
     Get the current stock price for a given symbol.
     
@@ -105,19 +105,41 @@ def get_stock_info(symbol: str, max_retries: int = 3) -> Dict:
 
 def get_asx_stocks() -> List[Dict]:
     """
-    Get a list of US stocks with their basic information.
+    Get a list of popular ASX stocks with their basic information.
     
     Returns:
-        List[Dict]: List of dictionaries containing stock information
+        List[Dict]: List of dictionaries containing ASX stock information
     """
-    # Sample list of US stocks
-    sample_stocks = [
+    # Sample list of popular ASX stocks
+    asx_stocks = [
+        {"symbol": "CBA.AX", "name": "Commonwealth Bank of Australia"},
+        {"symbol": "BHP.AX", "name": "BHP Group Limited"},
+        {"symbol": "CSL.AX", "name": "CSL Limited"},
+        {"symbol": "WBC.AX", "name": "Westpac Banking Corporation"},
+        {"symbol": "ANZ.AX", "name": "Australia and New Zealand Banking Group"},
+        {"symbol": "NAB.AX", "name": "National Australia Bank Limited"},
+        {"symbol": "WOW.AX", "name": "Woolworths Group Limited"},
+        {"symbol": "TLS.AX", "name": "Telstra Corporation Limited"},
+        {"symbol": "RIO.AX", "name": "Rio Tinto Limited"},
+        {"symbol": "COL.AX", "name": "Coles Group Limited"}
+    ]
+    return asx_stocks
+
+def get_us_stocks() -> List[Dict]:
+    """
+    Get a list of popular US stocks with their basic information.
+    
+    Returns:
+        List[Dict]: List of dictionaries containing US stock information
+    """
+    # Sample list of popular US stocks
+    us_stocks = [
         {"symbol": "AAPL", "name": "Apple Inc."},
         {"symbol": "MSFT", "name": "Microsoft Corporation"},
         {"symbol": "GOOGL", "name": "Alphabet Inc."},
         {"symbol": "AMZN", "name": "Amazon.com Inc."},
         {"symbol": "TSLA", "name": "Tesla Inc."},
-        {"symbol": "FB", "name": "Meta Platforms Inc."},
+        {"symbol": "META", "name": "Meta Platforms Inc."},
         {"symbol": "NFLX", "name": "Netflix Inc."},
         {"symbol": "NVDA", "name": "NVIDIA Corporation"},
         {"symbol": "JPM", "name": "JPMorgan Chase & Co."},
@@ -127,7 +149,7 @@ def get_asx_stocks() -> List[Dict]:
         {"symbol": "PG", "name": "Procter & Gamble Co."},
         {"symbol": "KO", "name": "The Coca-Cola Company"}
     ]
-    return sample_stocks
+    return us_stocks
 
 def is_asx_open() -> bool:
     """

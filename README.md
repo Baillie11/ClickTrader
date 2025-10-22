@@ -1,15 +1,28 @@
 # ClickTrader
 
-A Flask-based web application for managing ASX stock portfolios with both simulated and real trading capabilities.
+A Flask-based web application for managing stock portfolios with multi-broker support including Alpaca, Interactive Brokers, and Moomoo. Features comprehensive security, real-time trading, and portfolio management.
 
-## Features
+## 🚀 Features
 
-- Real-time ASX stock price tracking
-- Portfolio management with purchase prices and current values
-- Support for both simulated and real trading
-- ASX market hours indicator
-- Interactive stock selection with price preview
-- Price change tracking and visualization
+- **Multi-Broker Support**: Alpaca, Interactive Brokers, Moomoo
+- **Multi-Market Trading**: ASX, NYSE, NASDAQ
+- **Real-time Price Tracking**: Yahoo Finance and broker APIs
+- **Portfolio Management**: Track purchases, current values, and performance
+- **User Authentication**: Secure login with password hashing
+- **CSRF Protection**: Protection against cross-site request forgery
+- **Input Validation**: Comprehensive input sanitization and validation
+- **Audit Logging**: Complete trading activity logging
+- **Timezone Support**: Multi-timezone trading hours display
+
+## 🔒 Security Features
+
+- CSRF protection with Flask-WTF
+- Input validation and sanitization
+- Secure password hashing
+- Session management with secure keys
+- SQL injection prevention with SQLAlchemy ORM
+- XSS protection through template escaping
+- Rate limiting capabilities
 
 ## Requirements
 

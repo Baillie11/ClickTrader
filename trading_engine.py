@@ -15,30 +15,31 @@ logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.FileHandler(os.getenv('LOG_FILE', 'click_trader_log.txt')),
+        logging.FileHandler(os.getenv('LOG_FILE', 'logs/click_trader_log.txt')),
         logging.StreamHandler()
     ]
 )
 logger = logging.getLogger(__name__)
 
 class TradingEngine:
-    def __init__(self):
+    def __init__(self, broker_type=None, api_key=None, api_secret=None, base_url=None):
         """Initialize the trading engine with API connections."""
         self.alpaca = None
-        self.initialize_apis()
+        self.broker_type = broker_type
+        if broker_type == 'alpaca':
+            self.connect_alpaca(api_key, api_secret, base_url)
+        # Add similar logic for IB or other brokers if needed
         
-    def initialize_apis(self):
-        """Initialize trading platform APIs."""
+    def connect_alpaca(self, api_key, api_secret, base_url):
         try:
-            # Initialize Alpaca
             self.alpaca = tradeapi.REST(
-                os.getenv('ALPACA_API_KEY'),
-                os.getenv('ALPACA_API_SECRET'),
-                os.getenv('ALPACA_BASE_URL', 'https://paper-api.alpaca.markets')
+                api_key,
+                api_secret,
+                base_url or 'https://paper-api.alpaca.markets'
             )
             logger.info("Successfully connected to Alpaca")
         except Exception as e:
-            logger.error(f"Error initializing APIs: {str(e)}")
+            logger.error(f"Error initializing Alpaca API: {str(e)}")
             self.alpaca = None
             
     def get_account_info(self) -> Dict:
@@ -97,47 +98,57 @@ class TradingEngine:
             logger.error(f"Error getting positions: {str(e)}")
             return []
             
-    def place_order(self, symbol: str, qty: int, side: str, type: str = 'market', time_in_force: str = 'day') -> Dict:
-        """Place an order on Alpaca."""
+    def place_order(self, symbol: str, qty: int, market: str = 'NYSE', order_type: str = 'market', time_in_force: str = 'day') -> bool:
+        """Place an order. Returns True if successful, False otherwise.
+        
+        Args:
+            symbol: Stock symbol to trade
+            qty: Quantity to trade (positive for buy, negative for sell)
+            market: Market to trade on (NYSE, NASDAQ, ASX, etc.)
+            order_type: Type of order ('market', 'limit', etc.)
+            time_in_force: Time in force for the order
+            
+        Returns:
+            bool: True if order was successfully placed, False otherwise
+        """
         try:
-            if self.alpaca:
-                order = self.alpaca.submit_order(
-                    symbol=symbol,
-                    qty=qty,
-                    side=side,
-                    type=type,
-                    time_in_force=time_in_force
-                )
-                return {
-                    'id': order.id,
-                    'client_order_id': order.client_order_id,
-                    'created_at': order.created_at,
-                    'updated_at': order.updated_at,
-                    'submitted_at': order.submitted_at,
-                    'filled_at': order.filled_at,
-                    'expired_at': order.expired_at,
-                    'canceled_at': order.canceled_at,
-                    'failed_at': order.failed_at,
-                    'replaced_at': order.replaced_at,
-                    'replaced_by': order.replaced_by,
-                    'replaces': order.replaces,
-                    'asset_id': order.asset_id,
-                    'symbol': order.symbol,
-                    'asset_class': order.asset_class,
-                    'qty': int(order.qty),
-                    'filled_qty': int(order.filled_qty),
-                    'type': order.type,
-                    'side': order.side,
-                    'time_in_force': order.time_in_force,
-                    'limit_price': float(order.limit_price) if order.limit_price else None,
-                    'stop_price': float(order.stop_price) if order.stop_price else None,
-                    'filled_avg_price': float(order.filled_avg_price) if order.filled_avg_price else None,
-                    'status': order.status
-                }
-            return {}
+            if not self.alpaca:
+                logger.error("Alpaca API not initialized")
+                return False
+                
+            # Determine buy/sell side based on quantity
+            side = 'buy' if qty > 0 else 'sell'
+            abs_qty = abs(qty)
+            
+            # Validate inputs
+            if abs_qty <= 0:
+                logger.error(f"Invalid quantity: {qty}")
+                return False
+                
+            if not symbol or not isinstance(symbol, str):
+                logger.error(f"Invalid symbol: {symbol}")
+                return False
+            
+            logger.info(f"Placing {side} order for {abs_qty} shares of {symbol}")
+            
+            order = self.alpaca.submit_order(
+                symbol=symbol.upper(),
+                qty=abs_qty,
+                side=side,
+                type=order_type,
+                time_in_force=time_in_force
+            )
+            
+            if order and order.status not in ['rejected', 'canceled']:
+                logger.info(f"Order placed successfully: {order.id} - {side} {abs_qty} {symbol}")
+                return True
+            else:
+                logger.error(f"Order rejected or failed: {order.status if order else 'No order returned'}")
+                return False
+                
         except Exception as e:
-            logger.error(f"Error placing order: {str(e)}")
-            return {}
+            logger.error(f"Error placing order for {symbol}: {str(e)}")
+            return False
             
     def get_orders(self, status: str = 'open') -> List[Dict]:
         """Get orders from Alpaca."""
@@ -184,4 +195,33 @@ class TradingEngine:
             return False
         except Exception as e:
             logger.error(f"Error canceling order: {str(e)}")
-            return False 
+            return False
+
+    @property
+    def connected(self):
+        if self.broker_type == 'alpaca':
+            return self.alpaca is not None
+        # Add logic for other brokers if needed
+        return False 
+
+    def get_portfolio_value(self):
+        return self.get_account_info()
+    
+    def is_market_open(self, market: str = 'NYSE') -> bool:
+        """Check if the specified market is currently open.
+        
+        Args:
+            market: Market to check ('NYSE', 'NASDAQ', etc.)
+            
+        Returns:
+            bool: True if market is open, False otherwise
+        """
+        try:
+            if self.alpaca:
+                # Use Alpaca's market calendar API
+                clock = self.alpaca.get_clock()
+                return clock.is_open
+            return False
+        except Exception as e:
+            logger.error(f"Error checking market status: {str(e)}")
+            return False

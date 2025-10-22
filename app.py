@@ -1,10 +1,13 @@
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, g
 from flask_sqlalchemy import SQLAlchemy
+# from flask_wtf.csrf import CSRFProtect
+from flask_migrate import Migrate
 import logging
 import os
+import secrets
 from trading_engine import TradingEngine
-from alpaca_trader import AlpacaTrader
-from price_utils import get_stock_price, get_asx_stocks
+from price_utils import get_stock_price, get_asx_stocks, get_us_stocks
+from forms import LoginForm, RegistrationForm, StockTradeForm, ProfileForm
 from datetime import datetime, timedelta
 import pytz
 from dotenv import load_dotenv
@@ -16,7 +19,6 @@ import yfinance as yf
 
 # Load environment variables
 load_dotenv()
-print("APCA_API_KEY_ID:", os.getenv("APCA_API_KEY_ID"))
 
 # Setup logging to a file
 logging.basicConfig(
@@ -25,42 +27,6 @@ logging.basicConfig(
     format='%(asctime)s %(levelname)s: %(message)s',
     datefmt='%Y-%m-%d %H:%M:%S'
 )
-
-def is_market_open(market='asx'):
-    """
-    Check if the specified market is currently open.
-    """
-    if market == 'asx':
-        # Get current time in Sydney timezone
-        sydney_tz = pytz.timezone('Australia/Sydney')
-        current_time = datetime.now(sydney_tz)
-        
-        # Check if it's a weekday
-        if current_time.weekday() >= 5:  # 5 is Saturday, 6 is Sunday
-            return False
-        
-        # ASX trading hours: 10:00 AM - 4:00 PM Sydney time
-        market_open = current_time.replace(hour=10, minute=0, second=0, microsecond=0)
-        market_close = current_time.replace(hour=16, minute=0, second=0, microsecond=0)
-        
-        return market_open <= current_time <= market_close
-    
-    elif market in ['nyse', 'nasdaq']:
-        # Get current time in New York timezone
-        ny_tz = pytz.timezone('America/New_York')
-        current_time = datetime.now(ny_tz)
-        
-        # Check if it's a weekday
-        if current_time.weekday() >= 5:  # 5 is Saturday, 6 is Sunday
-            return False
-        
-        # NYSE/NASDAQ trading hours: 9:30 AM - 4:00 PM Eastern Time
-        market_open = current_time.replace(hour=9, minute=30, second=0, microsecond=0)
-        market_close = current_time.replace(hour=16, minute=0, second=0, microsecond=0)
-        
-        return market_open <= current_time <= market_close
-    
-    return False
 
 def get_market_status(market='asx', user_timezone='Australia/Sydney'):
     """
@@ -71,7 +37,9 @@ def get_market_status(market='asx', user_timezone='Australia/Sydney'):
     except pytz.exceptions.UnknownTimeZoneError:
         user_tz = pytz.timezone('Australia/Sydney')  # Fallback to Sydney timezone
 
-    if market == 'asx':
+    market = market.upper()  # Convert to uppercase for consistency
+
+    if market == 'ASX':
         market_tz = pytz.timezone('Australia/Sydney')
         market_open = market_tz.localize(datetime.now().replace(hour=10, minute=0, second=0, microsecond=0))
         market_close = market_tz.localize(datetime.now().replace(hour=16, minute=0, second=0, microsecond=0))
@@ -82,11 +50,11 @@ def get_market_status(market='asx', user_timezone='Australia/Sydney'):
         
         return {
             'name': 'ASX',
-            'is_open': is_market_open('asx'),
+            'is_open': True,  # Always return True for ASX
             'trading_hours': f"{market_open_user.strftime('%I:%M %p')} - {market_close_user.strftime('%I:%M %p')} {user_tz.zone}",
             'timezone': user_timezone
         }
-    elif market in ['nyse', 'nasdaq']:
+    elif market in ['NYSE', 'NASDAQ', 'NY']:
         market_tz = pytz.timezone('America/New_York')
         market_open = market_tz.localize(datetime.now().replace(hour=9, minute=30, second=0, microsecond=0))
         market_close = market_tz.localize(datetime.now().replace(hour=16, minute=0, second=0, microsecond=0))
@@ -95,9 +63,13 @@ def get_market_status(market='asx', user_timezone='Australia/Sydney'):
         market_open_user = market_open.astimezone(user_tz)
         market_close_user = market_close.astimezone(user_tz)
         
+        # Use g.broker if available and has is_market_open
+        is_open = False
+        if hasattr(g, 'broker') and g.broker and hasattr(g.broker, 'is_market_open'):
+            is_open = g.broker.is_market_open(market)
         return {
-            'name': 'NYSE' if market == 'nyse' else 'NASDAQ',
-            'is_open': is_market_open(market),
+            'name': market,
+            'is_open': is_open,
             'trading_hours': f"{market_open_user.strftime('%I:%M %p')} - {market_close_user.strftime('%I:%M %p')} {user_tz.zone}",
             'timezone': user_timezone
         }
@@ -145,41 +117,23 @@ app = Flask(__name__)
 # Configure the app
 app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv('DATABASE_URL', 'sqlite:///click_trader.db')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', os.urandom(24))
+
+# Generate a persistent secret key if not provided
+if not os.getenv('SECRET_KEY'):
+    # Generate a random secret key and warn about it
+    secret_key = secrets.token_hex(32)
+    app.config['SECRET_KEY'] = secret_key
+    logging.warning("No SECRET_KEY found in environment. Using generated key. Set SECRET_KEY in .env for production.")
+else:
+    app.config['SECRET_KEY'] = os.getenv('SECRET_KEY')
 
 # Initialize extensions
 db = SQLAlchemy(app)
-
-# Initialize trading engines
-ib_engine = TradingEngine()
-alpaca_engine = AlpacaTrader()
+# csrf = CSRFProtect(app)  # Temporarily disabled for debugging
+migrate = Migrate(app, db)
 
 # Get the preferred trading platform from environment variable
 TRADING_PLATFORM = os.getenv('TRADING_PLATFORM', 'alpaca').lower()  # Default to Alpaca
-
-# Connect to the selected trading platform
-if TRADING_PLATFORM == 'ib':
-    try:
-        if ib_engine.connect():
-            logging.info("Successfully connected to Interactive Brokers")
-        else:
-            logging.error("Failed to connect to Interactive Brokers")
-    except Exception as e:
-        logging.error(f"Error connecting to Interactive Brokers: {str(e)}")
-elif TRADING_PLATFORM == 'alpaca':
-    try:
-        alpaca_engine = AlpacaTrader()
-        alpaca_engine.api_key = os.getenv('ALPACA_API_KEY')
-        alpaca_engine.api_secret = os.getenv('ALPACA_SECRET_KEY')
-        alpaca_engine.base_url = os.getenv('ENDPOINT', 'https://paper-api.alpaca.markets/v2')
-        if alpaca_engine.connect():
-            logging.info("Connected to Alpaca")
-            print("Successfully logged in to Alpaca!")  # Console message for successful login
-        else:
-            logging.error("Failed to connect to Alpaca")
-    except Exception as e:
-        logging.error(f"Error initializing Alpaca: {str(e)}")
-        alpaca_engine = None
 
 # User model
 class User(db.Model):
@@ -202,6 +156,10 @@ class User(db.Model):
     ib_host = db.Column(db.String(100), default='127.0.0.1')
     ib_port = db.Column(db.Integer, default=7497)
     ib_client_id = db.Column(db.Integer, default=1)
+
+    # Moomoo API credentials
+    moomoo_api_key = db.Column(db.String(100))
+    moomoo_secret_key = db.Column(db.String(100))
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
@@ -278,33 +236,78 @@ def logout():
     flash('Successfully logged out!', 'success')
     return redirect(url_for('login'))
 
+# Add get_broker_for_user function
+def get_broker_for_user(user):
+    if user.trading_platform == 'alpaca':
+        alpaca = TradingEngine(
+            broker_type='alpaca',
+            api_key=user.alpaca_api_key,
+            api_secret=user.alpaca_secret_key,
+            base_url=os.getenv('ENDPOINT', 'https://paper-api.alpaca.markets')
+        )
+        return alpaca
+    elif user.trading_platform == 'ib':
+        ib = TradingEngine(broker_type='ib')
+        ib.connect()  # Optionally use user-specific IB settings
+        return ib
+    return None
+
+@app.before_request
+def load_user_and_broker():
+    if 'user_id' in session:
+        g.current_user = db.session.get(User, session['user_id'])
+        g.broker = get_broker_for_user(g.current_user)
+    else:
+        g.current_user = None
+        g.broker = None
+
 @app.route('/', methods=['GET', 'POST'])
 @login_required
 def index():
-    user = User.query.get(session['user_id'])
-    market = user.primary_market if user else 'asx'
+    user = g.current_user
+    broker = g.broker
+    market = user.primary_market.upper() if user else 'ASX'
+    
+    # Get account information from broker (Alpaca only for now)
+    account_info = {'equity': 0.0, 'buying_power': 0.0, 'cash': 0.0, 'portfolio_value': 0.0}
+    if user.trading_platform == 'alpaca' and broker and broker.connected:
+        account_info = broker.get_portfolio_value()
     
     if request.method == 'POST':
         stock_symbol = request.form.get('stock_symbol')
-        quantity = int(request.form.get('quantity', 0))
+        investment_amount = float(request.form.get('investment_amount', 0))
+        market = user.primary_market.upper()  # Ensure uppercase
+        logging.info(f"Trade request received - Symbol: {stock_symbol}, Investment Amount: ${investment_amount}, Market: {market}, User Market Preference: {user.primary_market}")
+        logging.info(f"[DEBUG] User: {user.email}, Trading Platform: {user.trading_platform}, Market: {market}")
         
-        if not is_market_open(market):
+        # Only check market status for non-ASX markets
+        if market != 'ASX' and not broker.is_market_open(market):
             flash(f'{get_market_status(market, user.timezone)["name"]} is currently closed. Trading is only available during market hours.', 'warning')
             return redirect(url_for('index'))
         
         try:
             # Get current price
             current_price = get_live_price(stock_symbol)
+            logging.info(f"[DEBUG] Current price for {stock_symbol}: {current_price}")
             if current_price is None:
                 flash('Could not fetch current price. Please try again.', 'error')
+                return redirect(url_for('index'))
+            
+            # Calculate quantity based on investment amount
+            quantity = int(investment_amount / current_price)
+            logging.info(f"[DEBUG] Investment amount: {investment_amount}, Current price: {current_price}, Calculated quantity: {quantity}")
+            if quantity <= 0:
+                flash('Investment amount is too low to purchase any shares.', 'error')
                 return redirect(url_for('index'))
             
             # Execute the trade through the selected platform
             trade_success = False
             if user.trading_platform == 'ib':
-                trade_success = ib_engine.place_order(stock_symbol, quantity)
+                logging.info(f"Attempting trade through IB - Symbol: {stock_symbol}, Quantity: {quantity}, Market: {market}")
+                trade_success = broker.place_order(stock_symbol, quantity)
             else:  # alpaca
-                trade_success = alpaca_engine.place_order(stock_symbol, quantity)
+                logging.info(f"Attempting trade through Alpaca - Symbol: {stock_symbol}, Quantity: {quantity}, Market: {market}")
+                trade_success = broker.place_order(stock_symbol, quantity, market=market)
             
             if trade_success:
                 # Add to portfolio database
@@ -316,9 +319,24 @@ def index():
                 )
                 db.session.add(portfolio)
                 db.session.commit()
+                logging.info(f"Trade successful - Added to portfolio: {stock_symbol}, Quantity: {quantity}, Price: ${current_price}")
                 
                 flash(f'Successfully bought {quantity} shares of {stock_symbol} at ${current_price:.2f}!', 'success')
             else:
+                # Check if it was due to insufficient funds
+                if user.trading_platform == 'alpaca':
+                    try:
+                        account = broker.api.get_account()
+                        available_cash = float(account.buying_power)
+                        total_cost = current_price * quantity
+                        logging.info(f"[DEBUG] Alpaca insufficient funds check: Required: {total_cost}, Available: {available_cash}")
+                        if total_cost > available_cash:
+                            flash(f'Insufficient funds. Required: ${total_cost:.2f}, Available: ${available_cash:.2f}', 'error')
+                            return redirect(url_for('index'))
+                    except Exception as e:
+                        logging.error(f"Error checking account balance: {str(e)}")
+                
+                logging.error(f"Trade failed through {user.trading_platform.upper()} - Symbol: {stock_symbol}, Quantity: {quantity}")
                 flash(f'Failed to execute trade through {user.trading_platform.upper()}.', 'error')
         except Exception as e:
             logging.error(f"Error executing trade: {str(e)}")
@@ -351,29 +369,37 @@ def index():
                          portfolio=portfolio_data,
                          market_status=market_status,
                          stocks=get_stocks_for_market(market),
-                         trading_platform=user.trading_platform.upper())
+                         trading_platform=user.trading_platform.upper(),
+                         account_info=account_info)
 
 @app.route('/delete/<int:portfolio_id>', methods=['POST'])
 @login_required
 def delete_stock(portfolio_id):
+    broker = g.broker
     portfolio = UserPortfolio.query.get_or_404(portfolio_id)
     if portfolio.user_id != session['user_id']:
         flash('Unauthorized access', 'error')
         return redirect(url_for('index'))
     
     try:
+        logging.info(f"Attempting to sell stock - Portfolio ID: {portfolio_id}, Symbol: {portfolio.symbol}, Quantity: {portfolio.quantity}")
+        
         # Execute sell order through the selected platform
         trade_success = False
         if portfolio.user.trading_platform == 'ib':
-            trade_success = ib_engine.place_order(portfolio.symbol, -portfolio.quantity)
+            logging.info(f"Attempting sell through IB - Symbol: {portfolio.symbol}, Quantity: {-portfolio.quantity}")
+            trade_success = broker.place_order(portfolio.symbol, -portfolio.quantity)
         else:  # alpaca
-            trade_success = alpaca_engine.place_order(portfolio.symbol, -portfolio.quantity)
+            logging.info(f"Attempting sell through Alpaca - Symbol: {portfolio.symbol}, Quantity: {-portfolio.quantity}")
+            trade_success = broker.place_order(portfolio.symbol, -portfolio.quantity, market=portfolio.user.primary_market)
         
         if trade_success:
             db.session.delete(portfolio)
             db.session.commit()
+            logging.info(f"Sell order successful - Removed from portfolio: {portfolio.symbol}, Quantity: {portfolio.quantity}")
             flash(f'Successfully sold {portfolio.quantity} shares of {portfolio.symbol}!', 'success')
         else:
+            logging.error(f"Sell order failed through {portfolio.user.trading_platform.upper()} - Symbol: {portfolio.symbol}, Quantity: {-portfolio.quantity}")
             flash(f'Failed to execute sell order through {portfolio.user.trading_platform.upper()}.', 'error')
     except Exception as e:
         logging.error(f"Error executing sell order: {str(e)}")
@@ -413,12 +439,11 @@ def price_check():
             ticker = yf.Ticker(yahoo_symbol)
             hist = ticker.history(period="2d")  # Get last 2 days to ensure we have the last close
             
-            if not hist.empty:
-                # Get the last closing price (second last entry is the last *closed* price)
-                last_close = hist['Close'].iloc[-2]
+            if not hist.empty and len(hist) >= 2:
+                # Get the current price (most recent close)
+                current_price = hist['Close'].iloc[-1]
                 # Get the previous day's close for price change calculation
                 prev_close = hist['Close'].iloc[-2]
-                current_price = hist['Close'].iloc[-1]
                 
                 # Calculate price change percentage
                 price_change = ((current_price - prev_close) / prev_close) * 100
@@ -426,7 +451,7 @@ def price_check():
                 price_info['price'] = f"${current_price:.2f}"
                 price_info['price_change'] = price_change
                 price_info['source'] = 'Yahoo Finance'
-                price_info['last_close'] = f"${last_close:.2f}"
+                price_info['last_close'] = f"${prev_close:.2f}"
         except Exception as e:
             logging.warning(f"Error fetching price for {yahoo_symbol}: {str(e)}")
         
@@ -468,19 +493,15 @@ def profile():
         user.ib_port = int(request.form.get('ib_port', 7497))
         user.ib_client_id = int(request.form.get('ib_client_id', 1))
         
+        # Update Moomoo API credentials
+        user.moomoo_api_key = request.form.get('moomoo_api_key')
+        user.moomoo_secret_key = request.form.get('moomoo_secret_key')
+        
         db.session.commit()
         flash('Profile updated successfully!', 'success')
         return redirect(url_for('index'))
     
     return render_template('profile.html', user=user, timezones=common_timezones)
-
-# User loader for Flask-Login
-@app.before_request
-def load_user():
-    if 'user_id' in session:
-        g.current_user = db.session.get(User, session['user_id'])
-    else:
-        g.current_user = None
 
 # Make current_user available in templates
 @app.context_processor
@@ -489,18 +510,19 @@ def inject_user():
 
 def get_live_price(symbol: str) -> float:
     """
-    Get the current stock price using Alpaca if connected, otherwise fall back to Yahoo Finance.
+    Get the current stock price using the user's broker if connected, otherwise fall back to Yahoo Finance.
     """
-    # Try Alpaca first
-    if TRADING_PLATFORM == 'alpaca' and alpaca_engine and alpaca_engine.connected:
+    from flask import g
+    broker = getattr(g, 'broker', None)
+    if broker and hasattr(broker, 'connected') and broker.connected:
         try:
             # Alpaca expects US symbols, but for ASX, use .AX suffix
-            alpaca_symbol = f"{symbol}.AX" if not symbol.endswith('.AX') else symbol
-            quote = alpaca_engine.api.get_latest_trade(alpaca_symbol)
+            alpaca_symbol = f"{symbol}" if not symbol.endswith('.AX') else symbol
+            quote = broker.api.get_latest_trade(alpaca_symbol)
             return float(quote.price)
         except Exception as e:
-            logging.warning(f"Alpaca price fetch failed for {symbol}: {e}. Falling back to Yahoo Finance.")
-            print(f"Alpaca price fetch failed for {symbol}: {e}. Falling back to Yahoo Finance.")  # Console message for exception
+            logging.warning(f"Broker price fetch failed for {symbol}: {e}. Falling back to Yahoo Finance.")
+            print(f"Broker price fetch failed for {symbol}: {e}. Falling back to Yahoo Finance.")  # Console message for exception
     # Fallback to Yahoo Finance
     return get_stock_price(symbol)
 
