@@ -55,15 +55,20 @@
             </div>
             <div class="status-item">
                 <span>Market:</span>
-                <span class="badge {% if market_open %}success{% else %}warning{% endif %}">
+                <span class="badge {% if market_open %}success{% else %}warning{% endif %}" id="market-status" title="Loading...">
                     {% if market_open %}🟢 OPEN{% else %}🔴 CLOSED{% endif %}
                 </span>
             </div>
             <div class="status-item">
                 <span>Auto-Trading:</span>
-                <span class="badge {% if settings.automated_trading_enabled %}success{% else %}danger{% endif %}">
+                <button type="button" 
+                        class="badge {% if settings.automated_trading_enabled %}success{% else %}danger{% endif %}" 
+                        id="auto-trade-toggle"
+                        onclick="toggleAutoTrading()"
+                        style="cursor: pointer; border: none;"
+                        title="Click to {% if settings.automated_trading_enabled %}disable{% else %}enable{% endif %} automated trading">
                     {% if settings.automated_trading_enabled %}ON{% else %}OFF{% endif %}
-                </span>
+                </button>
             </div>
             <div class="status-item">
                 <span class="realtime-indicator active"></span>
@@ -104,12 +109,24 @@
             <div class="card">
                 <h2>📊 Monitored Stocks & Thresholds</h2>
                 
+                <!-- Price Lookup -->
+                <div style="margin-bottom: 20px; padding: 15px; background: #e3f2fd; border-radius: 4px; border: 1px solid #2196F3;">
+                    <div style="display: flex; gap: 10px; align-items: end;">
+                        <div class="form-group" style="flex: 1; max-width: 200px;">
+                            <label>🔍 Check Stock Price</label>
+                            <input type="text" id="lookup-symbol" placeholder="AAPL, BHP, CBA..." style="text-transform: uppercase;">
+                        </div>
+                        <button type="button" class="btn btn-primary" onclick="lookupPrice()">Get Price</button>
+                        <div id="price-result" style="padding: 8px 16px; font-weight: bold; display: none;"></div>
+                    </div>
+                </div>
+
                 <!-- Add Stock Form -->
                 <form method="POST" action="{{ url_for('add_stock') }}" style="margin-bottom: 20px; padding: 15px; background: #f9f9f9; border-radius: 4px;">
                     <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr auto; gap: 10px; align-items: end;">
                         <div class="form-group">
                             <label>Symbol</label>
-                            <input type="text" name="symbol" placeholder="BHP" required>
+                            <input type="text" name="symbol" id="add-symbol" placeholder="BHP" required style="text-transform: uppercase;">
                         </div>
                         <div class="form-group">
                             <label>Buy Threshold ($)</label>
@@ -154,11 +171,13 @@
                                 </span>
                             </td>
                             <td>
+                                <button type="button" class="btn btn-sm btn-success" onclick="manualTrade('{{ stock.symbol }}', 'BUY', {{ stock.quantity }})" title="Buy {{ stock.symbol }} at market price now">Buy</button>
+                                <button type="button" class="btn btn-sm btn-danger" onclick="manualTrade('{{ stock.symbol }}', 'SELL', {{ stock.quantity }})" title="Sell {{ stock.symbol }} at market price now">Sell</button>
                                 <form method="POST" action="{{ url_for('toggle_stock', stock_id=stock.id) }}" style="display: inline;">
-                                    <button type="submit" class="btn btn-sm btn-primary">Toggle</button>
+                                    <button type="submit" class="btn btn-sm btn-primary" title="Enable/disable automated trading for this stock">Toggle</button>
                                 </form>
                                 <form method="POST" action="{{ url_for('delete_stock', stock_id=stock.id) }}" style="display: inline;">
-                                    <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('Delete {{ stock.symbol }}?')">Delete</button>
+                                    <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('Delete {{ stock.symbol }}?')" title="Remove this stock from your watchlist">Delete</button>
                                 </form>
                             </td>
                         </tr>
@@ -275,6 +294,156 @@
         socket.on('disconnect', function() {
             console.log('Disconnected from server');
         });
+
+        // Price lookup function
+        async function lookupPrice() {
+            const symbol = document.getElementById('lookup-symbol').value.toUpperCase().trim();
+            const resultDiv = document.getElementById('price-result');
+            
+            if (!symbol) {
+                alert('Please enter a symbol');
+                return;
+            }
+            
+            resultDiv.style.display = 'block';
+            resultDiv.textContent = 'Loading...';
+            resultDiv.style.color = '#666';
+            
+            try {
+                const response = await fetch('/api/get-price', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({symbol: symbol})
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    resultDiv.textContent = `${symbol}: $${data.price.toFixed(2)}`;
+                    resultDiv.style.color = '#2196F3';
+                    // Auto-fill the add stock form
+                    document.getElementById('add-symbol').value = symbol;
+                } else {
+                    resultDiv.textContent = data.message || 'Price not available';
+                    resultDiv.style.color = '#f44336';
+                }
+            } catch (error) {
+                resultDiv.textContent = 'Error: ' + error.message;
+                resultDiv.style.color = '#f44336';
+            }
+        }
+
+        // Manual trade function
+        async function manualTrade(symbol, side, quantity) {
+            const qty = prompt(`Enter quantity to ${side}:`, quantity);
+            if (!qty || qty <= 0) return;
+            
+            const confirmed = confirm(`${side} ${qty} shares of ${symbol} at MARKET price?`);
+            if (!confirmed) return;
+            
+            try {
+                const response = await fetch('/api/manual-trade', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        symbol: symbol,
+                        quantity: parseInt(qty),
+                        side: side,
+                        order_type: 'MARKET'
+                    })
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    alert(data.message);
+                    location.reload();
+                } else {
+                    alert('Error: ' + data.message);
+                }
+            } catch (error) {
+                alert('Error: ' + error.message);
+            }
+        }
+
+        // Allow Enter key on lookup
+        document.getElementById('lookup-symbol').addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') lookupPrice();
+        });
+
+        // Update market status tooltip with time until open/close
+        function updateMarketTooltip() {
+            const now = new Date();
+            
+            // Convert to Sydney time (ASX timezone)
+            const sydneyTime = new Date(now.toLocaleString('en-US', { timeZone: 'Australia/Sydney' }));
+            const hours = sydneyTime.getHours();
+            const minutes = sydneyTime.getMinutes();
+            const day = sydneyTime.getDay(); // 0=Sunday, 6=Saturday
+            
+            const marketStatus = document.getElementById('market-status');
+            
+            // Check if weekend
+            if (day === 0 || day === 6) {
+                const daysUntilMonday = day === 0 ? 1 : 2;
+                marketStatus.title = `Market closed (weekend). Opens Monday 10:00 AM AEDT`;
+                return;
+            }
+            
+            // Market hours: 10:00 AM - 4:00 PM Sydney time
+            const marketOpen = 10 * 60; // 10:00 in minutes
+            const marketClose = 16 * 60; // 16:00 in minutes
+            const currentMinutes = hours * 60 + minutes;
+            
+            if (currentMinutes >= marketOpen && currentMinutes <= marketClose) {
+                // Market is open - show time until close
+                const minutesUntilClose = marketClose - currentMinutes;
+                const hoursLeft = Math.floor(minutesUntilClose / 60);
+                const minsLeft = minutesUntilClose % 60;
+                marketStatus.title = `Market closes in ${hoursLeft}h ${minsLeft}m (4:00 PM AEDT)`;
+            } else if (currentMinutes < marketOpen) {
+                // Before market open
+                const minutesUntilOpen = marketOpen - currentMinutes;
+                const hoursLeft = Math.floor(minutesUntilOpen / 60);
+                const minsLeft = minutesUntilOpen % 60;
+                marketStatus.title = `Market opens in ${hoursLeft}h ${minsLeft}m (10:00 AM AEDT)`;
+            } else {
+                // After market close
+                marketStatus.title = `Market closed. Opens tomorrow at 10:00 AM AEDT`;
+            }
+        }
+        
+        // Update tooltip on page load and every minute
+        updateMarketTooltip();
+        setInterval(updateMarketTooltip, 60000); // Update every minute
+
+        // Toggle auto-trading on/off
+        async function toggleAutoTrading() {
+            const button = document.getElementById('auto-trade-toggle');
+            const currentState = button.textContent.trim();
+            
+            try {
+                const response = await fetch('/api/toggle-auto-trading', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'}
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    // Update button
+                    button.textContent = data.enabled ? 'ON' : 'OFF';
+                    button.className = data.enabled ? 'badge success' : 'badge danger';
+                    button.title = data.enabled ? 'Click to disable automated trading' : 'Click to enable automated trading';
+                    button.style.cursor = 'pointer';
+                    button.style.border = 'none';
+                } else {
+                    alert('Error: ' + data.message);
+                }
+            } catch (error) {
+                alert('Error toggling auto-trading: ' + error.message);
+            }
+        }
     </script>
 </body>
 </html>

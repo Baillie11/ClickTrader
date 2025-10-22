@@ -39,23 +39,6 @@
         {% endwith %}
 
         <form method="POST">
-            <!-- Trading Automation -->
-            <div class="card">
-                <h2>🤖 Trading Automation</h2>
-                <div class="form-group">
-                    <label>
-                        <input type="checkbox" name="automated_trading_enabled" {% if settings.automated_trading_enabled %}checked{% endif %}>
-                        Enable Automated Trading
-                    </label>
-                    <div class="help-text">When enabled, the bot will automatically execute trades based on thresholds</div>
-                </div>
-                <div class="form-group">
-                    <label>Check Interval (minutes)</label>
-                    <input type="number" name="check_interval_minutes" value="{{ settings.check_interval_minutes }}" min="1" max="60">
-                    <div class="help-text">How often to check trading conditions (currently fixed at 1 minute in scheduler)</div>
-                </div>
-            </div>
-
             <!-- Interactive Brokers -->
             <div class="card">
                 <h2>🏦 Interactive Brokers Connection</h2>

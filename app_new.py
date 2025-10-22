@@ -1,6 +1,7 @@
 """ClickTrader - Automated ASX Trading Application."""
 import os
 import logging
+from datetime import datetime
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
 from config import config
 from extensions import db, migrate, socketio, scheduler
@@ -55,13 +56,15 @@ def create_app(config_name='default'):
                 id='trading_check',
                 replace_existing=True
             )
-            scheduler.add_job(
-                func=price_update_job,
-                trigger='interval',
-                seconds=30,
-                id='price_updates',
-                replace_existing=True
-            )
+            # Disabled auto price updates due to event loop issues in background thread
+            # Prices update on page refresh instead
+            # scheduler.add_job(
+            #     func=price_update_job,
+            #     trigger='interval',
+            #     seconds=30,
+            #     id='price_updates',
+            #     replace_existing=True
+            # )
             scheduler.start()
             logger.info("Scheduler started")
     
@@ -100,7 +103,7 @@ def create_app(config_name='default'):
             })
         
         return render_template(
-            'index.html',
+            'index_new.html',
             settings=settings,
             stocks=stocks,
             portfolio=portfolio_data,
@@ -231,6 +234,150 @@ def create_app(config_name='default'):
         except Exception as e:
             return jsonify({'success': False, 'message': str(e)}), 500
     
+    @app.route('/api/toggle-auto-trading', methods=['POST', 'OPTIONS'])
+    def toggle_auto_trading():
+        """Toggle automated trading on/off."""
+        # Handle preflight
+        if request.method == 'OPTIONS':
+            response = jsonify({'status': 'ok'})
+            response.headers['Access-Control-Allow-Origin'] = '*'
+            response.headers['Access-Control-Allow-Methods'] = 'POST'
+            response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+            return response
+            
+        try:
+            logger.info("Toggle auto-trading request received")
+            settings = AppSettings.get_settings()
+            logger.info(f"Current setting: {settings.automated_trading_enabled}")
+            
+            settings.automated_trading_enabled = not settings.automated_trading_enabled
+            db.session.commit()
+            
+            status = "enabled" if settings.automated_trading_enabled else "disabled"
+            logger.info(f"Auto-trading {status}")
+            
+            response = jsonify({
+                'success': True,
+                'enabled': settings.automated_trading_enabled,
+                'message': f'Auto-trading {status}'
+            })
+            response.headers['Access-Control-Allow-Origin'] = '*'
+            return response
+        except Exception as e:
+            logger.error(f"Error toggling auto-trading: {e}", exc_info=True)
+            return jsonify({'success': False, 'message': str(e)}), 500
+    
+    @app.route('/api/get-price', methods=['POST'])
+    def get_price():
+        """Get current price for a symbol."""
+        try:
+            if not ib_trader or not ib_trader.is_connected():
+                return jsonify({'success': False, 'message': 'Not connected to IB'}), 400
+            
+            data = request.get_json()
+            symbol = data.get('symbol', '').upper().strip()
+            
+            if not symbol:
+                return jsonify({'success': False, 'message': 'Symbol is required'}), 400
+            
+            # Get price
+            price = get_realtime_price(ib_trader, symbol)
+            
+            if price:
+                return jsonify({'success': True, 'price': price, 'symbol': symbol})
+            else:
+                return jsonify({'success': False, 'message': f'Could not get price for {symbol}'}), 404
+                
+        except Exception as e:
+            logger.error(f"Error getting price: {e}")
+            return jsonify({'success': False, 'message': str(e)}), 500
+    
+    @app.route('/api/manual-trade', methods=['POST'])
+    def manual_trade():
+        """Execute manual buy or sell order."""
+        try:
+            if not ib_trader or not ib_trader.is_connected():
+                return jsonify({'success': False, 'message': 'Not connected to IB'}), 400
+            
+            data = request.get_json()
+            symbol = data.get('symbol', '').upper().strip()
+            quantity = int(data.get('quantity', 1))
+            side = data.get('side', 'BUY').upper()  # BUY or SELL
+            order_type = data.get('order_type', 'MARKET').upper()  # MARKET or LIMIT
+            limit_price = data.get('limit_price')
+            
+            # Validate inputs
+            if not symbol:
+                return jsonify({'success': False, 'message': 'Symbol is required'}), 400
+            
+            if side not in ['BUY', 'SELL']:
+                return jsonify({'success': False, 'message': 'Side must be BUY or SELL'}), 400
+            
+            if quantity <= 0:
+                return jsonify({'success': False, 'message': 'Quantity must be positive'}), 400
+            
+            # Get current price for display
+            current_price = get_realtime_price(ib_trader, symbol)
+            if not current_price:
+                return jsonify({'success': False, 'message': f'Could not get price for {symbol}'}), 400
+            
+            # Place order
+            order_id = ib_trader.place_order(
+                symbol=symbol,
+                quantity=quantity,
+                side=side,
+                order_type=order_type,
+                limit_price=limit_price
+            )
+            
+            if not order_id:
+                return jsonify({'success': False, 'message': 'Failed to place order'}), 500
+            
+            # Record trade in history
+            trade = TradeHistory(
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                price=limit_price if order_type == 'LIMIT' else current_price,
+                notes=f'Manual {order_type} order (Order ID: {order_id})'
+            )
+            db.session.add(trade)
+            
+            # Update portfolio if BUY
+            if side == 'BUY':
+                portfolio_item = Portfolio.query.filter_by(symbol=symbol).first()
+                if portfolio_item:
+                    # Update existing position
+                    total_cost = (portfolio_item.avg_price * portfolio_item.quantity) + (current_price * quantity)
+                    portfolio_item.quantity += quantity
+                    portfolio_item.avg_price = total_cost / portfolio_item.quantity
+                else:
+                    # Create new position
+                    portfolio_item = Portfolio(
+                        symbol=symbol,
+                        quantity=quantity,
+                        avg_price=current_price
+                    )
+                    db.session.add(portfolio_item)
+            elif side == 'SELL':
+                portfolio_item = Portfolio.query.filter_by(symbol=symbol).first()
+                if portfolio_item:
+                    portfolio_item.quantity -= quantity
+                    if portfolio_item.quantity <= 0:
+                        db.session.delete(portfolio_item)
+            
+            db.session.commit()
+            
+            return jsonify({
+                'success': True,
+                'message': f'{side} order placed: {quantity} {symbol} @ ${current_price:.2f}',
+                'order_id': order_id
+            })
+            
+        except Exception as e:
+            logger.error(f"Error in manual trade: {e}")
+            return jsonify({'success': False, 'message': str(e)}), 500
+    
     # SocketIO events
     @socketio.on('connect')
     def handle_connect():
@@ -291,7 +438,8 @@ def trading_check_job():
 def price_update_job():
     """Background job to push price updates via SocketIO."""
     try:
-        emit_dashboard_update()
+        with app.app_context():
+            emit_dashboard_update()
     except Exception as e:
         logger.error(f"Error in price update job: {e}")
 
@@ -302,17 +450,30 @@ def emit_dashboard_update():
         if not ib_trader or not ib_trader.is_connected():
             return
         
+        # Run IB operations in its own thread to avoid event loop issues
+        import asyncio
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            # No event loop in current thread, skip this update
+            logger.debug("Skipping dashboard update - no event loop available")
+            return
+        
         stocks = StockThreshold.query.filter_by(is_active=True).all()
         stock_prices = {}
         
         for stock in stocks:
-            price = get_realtime_price(ib_trader, stock.symbol)
-            if price:
-                stock_prices[stock.symbol] = {
-                    'price': price,
-                    'buy_threshold': stock.buy_threshold,
-                    'sell_threshold': stock.sell_threshold
-                }
+            try:
+                price = get_realtime_price(ib_trader, stock.symbol)
+                if price:
+                    stock_prices[stock.symbol] = {
+                        'price': price,
+                        'buy_threshold': stock.buy_threshold,
+                        'sell_threshold': stock.sell_threshold
+                    }
+            except Exception as e:
+                logger.debug(f"Could not get price for {stock.symbol}: {e}")
+                continue
         
         portfolio_value = ib_trader.get_portfolio_value()
         
@@ -333,5 +494,4 @@ app = create_app()
 
 if __name__ == '__main__':
     # Run with SocketIO
-    from datetime import datetime
     socketio.run(app, host='0.0.0.0', port=5000, debug=True, use_reloader=False)

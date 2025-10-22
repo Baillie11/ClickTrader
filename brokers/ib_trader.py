@@ -68,10 +68,10 @@ class IBTrader:
     
     def get_quote(self, symbol: str) -> Optional[float]:
         """
-        Get current price for ASX stock.
+        Get current price for a stock (ASX or US markets).
         
         Args:
-            symbol: ASX stock symbol (e.g., 'BHP', 'CBA')
+            symbol: Stock symbol (e.g., 'BHP', 'AAPL')
             
         Returns:
             float: Current price or None if unavailable
@@ -81,17 +81,29 @@ class IBTrader:
                 logger.warning("Not connected to IB")
                 return None
             
-            # Create ASX contract
-            contract = Stock(symbol, 'ASX', 'AUD')
+            # Detect exchange - common ASX stocks vs US stocks
+            # Try ASX first if it looks like an ASX symbol
+            asx_stocks = ['BHP', 'CBA', 'WBC', 'NAB', 'CSL', 'WES', 'ANZ', 'MQG', 'WOW', 'TLS']
+            
+            if symbol in asx_stocks:
+                contract = Stock(symbol, 'ASX', 'AUD')
+            else:
+                # US stocks - use SMART routing
+                contract = Stock(symbol, 'SMART', 'USD')
             
             # Qualify contract
-            self.ib.qualifyContracts(contract)
+            qualified = self.ib.qualifyContracts(contract)
+            if not qualified:
+                logger.warning(f"Could not qualify contract for {symbol}")
+                return None
             
-            # Request market data
+            # Request delayed market data (free with paper trading)
+            # Use reqMarketDataType(3) for delayed data, then request
+            self.ib.reqMarketDataType(3)  # 1=Live, 2=Frozen, 3=Delayed, 4=Delayed frozen
             ticker = self.ib.reqMktData(contract, '', False, False)
             
             # Wait for data (timeout after 5 seconds)
-            self.ib.sleep(2)
+            self.ib.sleep(3)
             
             # Try to get price
             price = None
@@ -142,8 +154,14 @@ class IBTrader:
                 logger.error("Not connected to IB - cannot place order")
                 return None
             
-            # Create ASX contract
-            contract = Stock(symbol, 'ASX', 'AUD')
+            # Detect exchange - common ASX stocks vs US stocks
+            asx_stocks = ['BHP', 'CBA', 'WBC', 'NAB', 'CSL', 'WES', 'ANZ', 'MQG', 'WOW', 'TLS']
+            
+            if symbol in asx_stocks:
+                contract = Stock(symbol, 'ASX', 'AUD')
+            else:
+                contract = Stock(symbol, 'SMART', 'USD')
+            
             self.ib.qualifyContracts(contract)
             
             # Create order
